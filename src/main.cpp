@@ -18,20 +18,22 @@
  *   SRF05
  *
  * Remote:
- *   Button 1 -> ARM
- *   Button 2 -> DISARM
- *   Button 3 -> SILENCE ALARM
+ *   3-button mode: Button 1 -> ARM
+ *                  Button 2 -> DISARM
+ *                  Button 3 -> SILENCE ALARM
+ * 
+ *   2-button mode: Button 1 -> ARM / SILENCE ALARM
+ *                  Button 2 -> DISARM
  *
  * Learning:
  *   Hold LEARN button for 10 seconds.
  *   Then learn:
  *
- *       Button 1
- *       Button 2
- *       Button 3
+ *       if REMOTE_CONTROL_MODE is 2 : Button 1, Button 2
+ *       if REMOTE_CONTROL_MODE is 3 : Button 1, Button 2, Button 3
  *
  *   New remote is written to EEPROM only after
- *   all three buttons are successfully learned.
+ *   all configured buttons are successfully learned.
  *
  * ============================================================
  */
@@ -61,6 +63,17 @@
 
 #define ENABLE_LEARNING     1
 #define ENABLE_SERIAL_DEBUG 1
+
+/*
+ * Remote layout:
+ * 2 = Button 1 arms/silences, Button 2 disarms
+ * 3 = Button 1 arms, Button 2 disarms, Button 3 silences
+ */
+#define REMOTE_CONTROL_MODE 3
+
+#if REMOTE_CONTROL_MODE != 2 && REMOTE_CONTROL_MODE != 3
+  #error "REMOTE_CONTROL_MODE must be 2 or 3"
+#endif
 
 #pragma endregion }
 
@@ -112,9 +125,7 @@
  * They are used when learning is disabled or
  * when EEPROM does not contain a valid remote.
  * 
- * Button 1 -> ARM
- * Button 2 -> DISARM
- * Button 3 -> SILENCE
+ * The button actions depend on REMOTE_CONTROL_MODE.
 */
 #define DEFAULT_BUTTON1_VALUE 9798305UL
 #define DEFAULT_BUTTON2_VALUE 9798312UL
@@ -196,7 +207,7 @@
 #if ENABLE_LEARNING
   #include <EEPROM.h>
 
-  #define EEPROM_MAGIC          0xA7
+  #define EEPROM_MAGIC          (0xA7 + (REMOTE_CONTROL_MODE == 2 ? 1 : 0))
   #define EEPROM_MAGIC_ADDRESS  0
   #define EEPROM_REMOTE_ADDRESS 4
 #endif
@@ -230,7 +241,7 @@ enum RemoteButton
   REMOTE_BUTTON_2,
   REMOTE_BUTTON_3,
 
-  REMOTE_BUTTON_COUNT
+  REMOTE_BUTTON_COUNT = REMOTE_CONTROL_MODE
 };
 
 enum SystemState
@@ -313,8 +324,8 @@ bool          learnButtonWasPressed = false;
  * IMPORTANT:
  *
  * This is stored only in RAM while learning.
- * EEPROM is NOT changed until all 3 buttons
- * are successfully learned.
+ * EEPROM is NOT changed until all configured
+ * buttons are successfully learned.
  */
 RemoteCode    learningCandidate[REMOTE_BUTTON_COUNT];
 bool          learningCandidatePending  = false;
@@ -702,7 +713,9 @@ void loadDefaultRemote()
 {
   remoteCodes[REMOTE_BUTTON_1].value = DEFAULT_BUTTON1_VALUE;
   remoteCodes[REMOTE_BUTTON_2].value = DEFAULT_BUTTON2_VALUE;
+#if REMOTE_CONTROL_MODE == 3
   remoteCodes[REMOTE_BUTTON_3].value = DEFAULT_BUTTON3_VALUE;
+#endif
 
   for(uint8_t i = 0; i < REMOTE_BUTTON_COUNT; i++)
   {
@@ -748,12 +761,24 @@ void processRemoteCommand()
   }
   lastRfCommandTime = now;
 
-  /* BUTTON 1 -> ARM --------------------------------------- */
-  if(isSameRemoteCode(REMOTE_BUTTON_1)) { activateSystem(); }
-  /* BUTTON 2 -> DISARM ------------------------------------ */
+  /* BUTTON 1 ---------------------------------------------- */
+  if(isSameRemoteCode(REMOTE_BUTTON_1))
+  {
+#if REMOTE_CONTROL_MODE == 2
+    if(alarmState == ALARM_ACTIVE) { muteAlarm(); }
+    else { activateSystem(); }
+#else
+    activateSystem();
+#endif
+  }
+
+  /* BUTTON 2 ---------------------------------------------- */
   else if(isSameRemoteCode(REMOTE_BUTTON_2)) { deactivateSystem(); }
-  /* BUTTON 3 -> SILENCE ----------------------------------- */
+
+  /* BUTTON 3 ---------------------------------------------- */
+#if REMOTE_CONTROL_MODE == 3
   else if(isSameRemoteCode(REMOTE_BUTTON_3)) { muteAlarm(); }
+#endif
 
   rfReceiver.resetAvailable();
 }
