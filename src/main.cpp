@@ -42,6 +42,8 @@
 /*************************************************************/
 /*  BOARD SELECTION                                          */
 /*************************************************************/
+#pragma region BOARD_SELECTION {
+
 /*
  * Select ONE board:
  *
@@ -50,15 +52,23 @@
  */
 #define BOARD_TYPE 1
 
+#pragma endregion }
+
 /*************************************************************/
 /*  FEATURE CONFIG                                           */
 /*************************************************************/
+#pragma region FEATURE_CONFIG {
+
 #define ENABLE_LEARNING     1
 #define ENABLE_SERIAL_DEBUG 1
+
+#pragma endregion }
 
 /*************************************************************/
 /*  BOARD PIN MAP                                            */
 /*************************************************************/
+#pragma region PIN_MAP {
+
 #if BOARD_TYPE == 1 // Arduino UNO
 
   #define RF_RECEIVER_PIN 2
@@ -86,6 +96,8 @@
 #else
   #error "Invalid BOARD_TYPE"
 #endif
+
+#pragma endregion }
 
 /*************************************************************/
 /*  PROJECT CONFIGURATION                                    */
