@@ -1006,7 +1006,7 @@ void setup()
 
 void loop()
 {
-  /* LEARNING BUTTON --------------------------------------- */
+  /* LEARNING PROCESS -------------------------------------- */
 #if ENABLE_LEARNING
   processLearnButton();
 
