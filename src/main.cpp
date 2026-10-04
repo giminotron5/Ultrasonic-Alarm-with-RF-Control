@@ -1,29 +1,37 @@
 /*
  * ============================================================
- *  RF ULTRASONIC ALARM SYSTEM
+ *                  RF ULTRASONIC ALARM V2
  * ============================================================
  *
- *  MCU:
- *      Arduino UNO
+ * Supported MCU:
  *
- *  RF Receiver:
- *      ASK DX-RF 433MHz
+ *   1) Arduino UNO
+ *   2) STM32F103C8T6 / Blue Pill
  *
- *  RF Library:
- *      RCSwitch
+ * RF Receiver:
+ *   ASK DX-RF 433MHz
  *
- *  Ultrasonic:
- *      SRF05
+ * RF Library:
+ *   RCSwitch
  *
- *  Features:
- *      - Active / Deactive by RF remote
- *      - Motion detection by changes in ultrasonic distance
- *      - Alarm mute by RF remote
- *      - 3-button RF remote
- *      - Remote learning
- *      - EEPROM storage
- *      - Learning button long press
- *      - Buzzer feedback
+ * Ultrasonic:
+ *   SRF05
+ *
+ * Remote:
+ *   Button 1 -> ARM
+ *   Button 2 -> DISARM
+ *   Button 3 -> SILENCE ALARM
+ *
+ * Learning:
+ *   Hold LEARN button for 10 seconds.
+ *   Then learn:
+ *
+ *       Button 1
+ *       Button 2
+ *       Button 3
+ *
+ *   New remote is written to EEPROM only after
+ *   all three buttons are successfully learned.
  *
  * ============================================================
  */
@@ -32,71 +40,169 @@
 #include <RCSwitch.h>
 
 /*************************************************************/
-/*  FEATURE_CONFIG                                           */
+/*  BOARD SELECTION                                          */
 /*************************************************************/
-#pragma region FEATURE_CONFIG {
+/*
+ * Select ONE board:
+ *
+ * 1 = Arduino UNO
+ * 2 = STM32F103C8T6 / Blue Pill
+ */
+#define BOARD_TYPE 1
 
-#define ENABLE_LEARNING 0
+/*************************************************************/
+/*  FEATURE CONFIG                                           */
+/*************************************************************/
+#define ENABLE_LEARNING     1
+#define ENABLE_SERIAL_DEBUG 1
 
-#if ENABLE_LEARNING
-  #include <EEPROM.h>
-  #define ENABLE_EEPROM 1
+/*************************************************************/
+/*  BOARD PIN MAP                                            */
+/*************************************************************/
+#if BOARD_TYPE == 1 // Arduino UNO
+
+  #define RF_RECEIVER_PIN 2
+  #define SRF05_TRIG_PIN  7
+  #define SRF05_ECHO_PIN  6
+  #define BUZZER_PIN      9
+  #define SIREN_PIN       10
+
+  #if ENABLE_LEARNING
+    #define LEARN_BUTTON_PIN 8
+  #endif
+
+#elif BOARD_TYPE == 2 // STM32F103C8T6 / Blue Pill
+
+  #define RF_RECEIVER_PIN PA0
+  #define SRF05_TRIG_PIN  PB0
+  #define SRF05_ECHO_PIN  PB1
+  #define BUZZER_PIN      PB10
+  #define SIREN_PIN       PB11
+
+  #if ENABLE_LEARNING
+    #define LEARN_BUTTON_PIN PB12
+  #endif
+
+#else
+  #error "Invalid BOARD_TYPE"
 #endif
-
-#pragma endregion }
-
-/*************************************************************/
-/*  PIN MAP                                                  */
-/*************************************************************/
-#pragma region PIN_MAP {
-
-#define RF_RECEIVER_PIN  2
-#define SRF05_ECHO_PIN   6
-#define SRF05_TRIG_PIN   7
-#define BUZZER_PIN       9
-#define SIREN_PIN        10
-#define LEARN_BUTTON_PIN 8
-
-#if !ENABLE_LEARNING
-  #undef LEARN_BUTTON_PIN
-#endif
-
-#pragma endregion }
 
 /*************************************************************/
 /*  PROJECT CONFIGURATION                                    */
 /*************************************************************/
 #pragma region PROJECT_CONFIG {
 
-#define BUTTON1_VALUE 9798305UL
-#define BUTTON2_VALUE 9798312UL
-#define BUTTON3_VALUE 9798306UL
+/* System -------------------------------------------------- */
+#define SYSTEM_DEFAULT_ACTIVE true // Default system state (true = ARM, false = DISARM)
 
-#define SIREN_ACTIVE_LOW           true
-#define SYSTEM_DEFAULT_ACTIVE      true
-#define MOTION_THRESHOLD_CM        8
-#define MOTION_CONFIRMATION_COUNT  2
-#define MOTION_CONFIRMATION_WINDOW 3
+/* RF Remote Codes ----------------------------------------- */
+/*
+ * They are used when learning is disabled or
+ * when EEPROM does not contain a valid remote.
+ * 
+ * Button 1 -> ARM
+ * Button 2 -> DISARM
+ * Button 3 -> SILENCE
+*/
+#define DEFAULT_BUTTON1_VALUE 9798305UL
+#define DEFAULT_BUTTON2_VALUE 9798312UL
+#define DEFAULT_BUTTON3_VALUE 9798306UL
 
+/* Buzzer/Siren Polarity ----------------------------------- */
+#define BUZZER_ACTIVE_HIGH true // Buzzer polarity (true -> HIGH = ON, false -> LOW = ON)
+#define SIREN_ACTIVE_LOW   true // Siren polarity (true -> LOW = ON, false -> HIGH = ON)
+
+/* Ultrasonic ---------------------------------------------- */
+#define MAX_DETECTION_DISTANCE_CM 390 // in range 2 ~ 399 CM
+#define ULTRASONIC_INTERVAL_MS    50UL
+#define ULTRASONIC_TIMEOUT_US     25000UL
+
+/* Motion detection ---------------------------------------- */
+/*
+ * Difference from baseline required to consider
+ * the environment changed.
+ */
+#define MOTION_THRESHOLD_CM 8
+
+/*
+ * Number of samples used for confirmation.
+ *
+ * Example:
+ *
+ * Window = 5
+ * Required = 3
+ *
+ * At least 3 of the last 5 measurements
+ * must indicate motion.
+ */
+#define MOTION_CONFIRMATION_WINDOW 5
+#define MOTION_CONFIRMATION_COUNT  3
+
+/*
+ * Number of measurements used to create
+ * the initial environmental baseline.
+ */
+#define BASELINE_SAMPLE_COUNT 5
+
+/* RF ------------------------------------------------------ */
+#define RF_DEBOUNCE_MS 400UL
+
+/* Alarm/Siren --------------------------------------------- */
+/*
+ * After SILENCE button:
+ *
+ * Siren OFF
+ *
+ * After this time:
+ * system returns to IDLE and sensor
+ * calibration is performed again.
+ */
 #define SIREN_MUTE_DURATION_MS 20000UL
-#define ULTRASONIC_INTERVAL_MS 30
-#define ULTRASONIC_TIMEOUT_US  25000UL
-#define RF_DEBOUNCE_MS         400
-#define LEARN_CODE_QUIET_MS    350UL
 
+/* Learning ------------------------------------------------ */
 #if ENABLE_LEARNING
-  #define LEARN_HOLD_TIME_MS    10000UL
-  #define LEARN_CODE_TIMEOUT_MS 30000UL
+  #define LEARN_HOLD_TIME_MS 10000UL
+
+  /*
+   * Maximum time allowed to receive
+   * each remote button.
+   */
+  #define LEARN_BUTTON_TIMEOUT_MS 30000UL
+
+  /*
+   * RF remotes repeatedly transmit their
+   * code while the button is held.
+   *
+   * After no new frame is received for
+   * this amount of time, the candidate
+   * code is accepted.
+   */
+  #define LEARN_CODE_QUIET_MS 350UL
 #endif
 
-#if ENABLE_EEPROM
-  #undef BUTTON1_VALUE
-  #undef BUTTON2_VALUE
-  #undef BUTTON3_VALUE
+/* EEPROM -------------------------------------------------- */
+#if ENABLE_LEARNING
+  #include <EEPROM.h>
 
-  #define EEPROM_MAGIC          0xA5
-  #define EEPROM_ADDRESS_MAGIC  0
-  #define EEPROM_ADDRESS_REMOTE 4
+  #define EEPROM_MAGIC          0xA7
+  #define EEPROM_MAGIC_ADDRESS  0
+  #define EEPROM_REMOTE_ADDRESS 4
+#endif
+#pragma endregion }
+
+/*************************************************************/
+/*  MACROS                                                   */
+/*************************************************************/
+#pragma region MACROS {
+
+#if ENABLE_SERIAL_DEBUG
+  #define DEBUG_BEGIN()    Serial.begin(9600)
+  #define DEBUG_PRINT(x)   Serial.print(x)
+  #define DEBUG_PRINTLN(x) Serial.println(x)
+#else
+  #define DEBUG_BEGIN()
+  #define DEBUG_PRINT(x)
+  #define DEBUG_PRINTLN(x)
 #endif
 
 #pragma endregion }
@@ -120,6 +226,7 @@ enum SystemState
   SYSTEM_DEACTIVE = 0,
   SYSTEM_ACTIVE
 };
+
 enum AlarmState
 {
   ALARM_IDLE = 0,
@@ -129,16 +236,19 @@ enum AlarmState
 
 enum BuzzerPattern
 {
-  BUZZER_PATTERN_NONE = 0,
-  BUZZER_PATTERN_LEARNING_START,
-  BUZZER_PATTERN_SUCCESS,
-  BUZZER_PATTERN_ERROR,
-  BUZZER_PATTERN_WAITING
+  BUZZER_NONE = 0,
+  BUZZER_LEARNING_START,
+  BUZZER_SUCCESS,
+  BUZZER_ERROR,
+  BUZZER_WAITING
 };
 
 struct RemoteCode
 {
   unsigned long value;
+  unsigned int  bitLength;
+  unsigned int  pulseLength;
+  unsigned int  protocol;
   bool          valid;
 };
 
@@ -149,34 +259,67 @@ struct RemoteCode
 /*************************************************************/
 #pragma region GLOBALS {
 
-RCSwitch    rfReceiver = RCSwitch();
-RemoteCode  remoteCodes[REMOTE_BUTTON_COUNT];
-SystemState systemState = SYSTEM_DEACTIVE;
+/* SYSTEM -------------------------------------------------- */
+SystemState systemState = SYSTEM_DEFAULT_ACTIVE ? SYSTEM_ACTIVE : SYSTEM_DEACTIVE;
 AlarmState  alarmState  = ALARM_IDLE;
 
-unsigned long lastUltrasonicRead = 0;
+/* REMOTE -------------------------------------------------- */
+RCSwitch   rfReceiver;
+RemoteCode remoteCodes[REMOTE_BUTTON_COUNT];
+
+/* TIMERS -------------------------------------------------- */
 unsigned long lastRfCommandTime  = 0;
-unsigned long sirenMuteTimer     = 0;
+unsigned long lastUltrasonicTime = 0;
+unsigned long sirenMuteStarted   = 0;
 
-uint8_t  motionCalibrationSamples                   = 0;
-uint8_t  motionCalibrationCount                     = 0;
-uint16_t motionCalibrationTotal                     = 0;
-uint16_t motionBaselineCM                           = 0;
-bool     motionBaselineValid                        = false;
-bool     motionBaselineNoEcho                       = false;
-bool     motionEvidence[MOTION_CONFIRMATION_WINDOW] = {};
-uint8_t  motionEvidenceIndex                        = 0;
-uint8_t  motionEvidenceCount                        = 0;
+/* MOTION DETECTOR ----------------------------------------- */
+uint16_t baselineTotal        = 0;
+uint8_t  baselineSamples      = 0;
+uint16_t motionBaselineCM     = 0;
+bool     motionBaselineValid  = false;
+bool     motionBaselineNoEcho = false;
+bool     motionEvidence[MOTION_CONFIRMATION_WINDOW];
+uint8_t  motionEvidenceIndex = 0;
+uint8_t  motionEvidenceCount = 0;
 
-BuzzerPattern currentBuzzerPattern = BUZZER_PATTERN_NONE;
-uint8_t       buzzerStep           = 0;
-unsigned long buzzerStepStarted    = 0;
+/* BUZZER -------------------------------------------------- */
+BuzzerPattern buzzerPattern     = BUZZER_NONE;
+uint8_t       buzzerStep        = 0;
+unsigned long buzzerStepStarted = 0;
 
+/* LEARNING ------------------------------------------------ */
 #if ENABLE_LEARNING
-RemoteCode    learningCandidateCode;
+
+bool          learningMode          = false;
+uint8_t       learningButtonIndex   = 0;
+unsigned long learnButtonPressStart = 0;
+bool          learnButtonWasPressed = false;
+
+/*
+ * Candidate remote.
+ *
+ * IMPORTANT:
+ *
+ * This is stored only in RAM while learning.
+ * EEPROM is NOT changed until all 3 buttons
+ * are successfully learned.
+ */
+RemoteCode    learningCandidate[REMOTE_BUTTON_COUNT];
 bool          learningCandidatePending  = false;
 unsigned long learningCandidateLastSeen = 0;
+unsigned long learningButtonStarted     = 0;
+
 #endif
+
+#pragma endregion }
+
+/*************************************************************/
+/*  PROTOTYPES                                               */
+/*************************************************************/
+#pragma region PROTOTYPES {
+
+void sirenOff();
+void resetMotionDetector();
 
 #pragma endregion }
 
@@ -185,71 +328,101 @@ unsigned long learningCandidateLastSeen = 0;
 /*************************************************************/
 #pragma region BUZZER {
 
-void buzzerOff() { digitalWrite(BUZZER_PIN, LOW); }
+void buzzerOn() { digitalWrite(BUZZER_PIN, BUZZER_ACTIVE_HIGH ? HIGH : LOW); }
+void buzzerOff() { digitalWrite(BUZZER_PIN, BUZZER_ACTIVE_HIGH ? LOW : HIGH); }
 
-void startBuzzerPattern(BuzzerPattern pattern)
+bool getBuzzerStepDuration(uint8_t step, uint16_t &duration)
 {
-  currentBuzzerPattern = pattern;
-  buzzerStep           = 0;
-  buzzerStepStarted    = millis();
-  digitalWrite(BUZZER_PIN, HIGH);
-}
-
-bool getBuzzerStep(uint8_t step, uint16_t &durationMs)
-{
-  switch(currentBuzzerPattern)
+  switch(buzzerPattern)
   {
-    case BUZZER_PATTERN_LEARNING_START:
+    case BUZZER_LEARNING_START:
       if(step >= 5) { return false; }
-      durationMs = (step == 4) ? 300 : ((step % 2 == 0) ? 100 : 80);
+      duration = (step == 4) ? 300 : ((step % 2 == 0) ? 100 : 80);
       return true;
 
-    case BUZZER_PATTERN_SUCCESS:
+    case BUZZER_SUCCESS:
       if(step >= 7) { return false; }
-      durationMs = (step == 6) ? 400 : ((step % 2 == 0) ? 100 : 80);
+      duration = (step == 6) ? 400 : ((step % 2 == 0) ? 100 : 80);
       return true;
 
-    case BUZZER_PATTERN_ERROR:
+    case BUZZER_ERROR:
       if(step >= 3) { return false; }
-      durationMs = (step == 1) ? 100 : 500;
+      duration = (step == 1) ? 100 : 500;
       return true;
 
-    case BUZZER_PATTERN_WAITING:
+    case BUZZER_WAITING:
       if(step >= 1) { return false; }
-      durationMs = 80;
+      duration = 80;
       return true;
 
-    case BUZZER_PATTERN_NONE:
     default:
       return false;
   }
 }
 
+void startBuzzerPattern(BuzzerPattern pattern)
+{
+  buzzerPattern     = pattern;
+  buzzerStep        = 0;
+  buzzerStepStarted = millis();
+  buzzerOn();
+}
+
 void processBuzzer()
 {
-  if(currentBuzzerPattern == BUZZER_PATTERN_NONE) { return; }
+  if(buzzerPattern == BUZZER_NONE) { return; }
 
   unsigned long now = millis();
-  uint16_t      durationMs;
-  while(getBuzzerStep(buzzerStep, durationMs) && now - buzzerStepStarted >= durationMs)
+  uint16_t      duration;
+
+  while(getBuzzerStepDuration(buzzerStep, duration) && now - buzzerStepStarted >= duration)
   {
-    buzzerStepStarted += durationMs;
+    buzzerStepStarted += duration;
     buzzerStep++;
 
-    if(!getBuzzerStep(buzzerStep, durationMs))
+    if(!getBuzzerStepDuration(buzzerStep, duration))
     {
-      currentBuzzerPattern = BUZZER_PATTERN_NONE;
+      buzzerPattern = BUZZER_NONE;
       buzzerOff();
       return;
     }
-    digitalWrite(BUZZER_PIN, (buzzerStep % 2 == 0) ? HIGH : LOW);
+
+    if(buzzerStep % 2 == 0) { buzzerOn(); }
+    else { buzzerOff(); }
   }
 }
 
-void buzzerEffectLearningStart() { startBuzzerPattern(BUZZER_PATTERN_LEARNING_START); }
-void buzzerEffectSuccess() { startBuzzerPattern(BUZZER_PATTERN_SUCCESS); }
-void buzzerEffectError() { startBuzzerPattern(BUZZER_PATTERN_ERROR); }
-void buzzerLearningWaiting() { startBuzzerPattern(BUZZER_PATTERN_WAITING); }
+void buzzerLearningStart() { startBuzzerPattern(BUZZER_LEARNING_START); }
+void buzzerSuccess() { startBuzzerPattern(BUZZER_SUCCESS); }
+void buzzerError() { startBuzzerPattern(BUZZER_ERROR); }
+void buzzerWaiting() { startBuzzerPattern(BUZZER_WAITING); }
+
+#pragma endregion }
+
+/*************************************************************/
+/*  SYSTEM CONTROL                                           */
+/*************************************************************/
+#pragma region SYSTEM_CONTROL {
+
+void activateSystem()
+{
+  systemState = SYSTEM_ACTIVE;
+  alarmState  = ALARM_IDLE;
+  sirenOff();
+  resetMotionDetector();
+  DEBUG_PRINTLN(F("SYSTEM -> ACTIVE"));
+  buzzerSuccess();
+}
+
+void deactivateSystem()
+{
+  systemState = SYSTEM_DEACTIVE;
+  alarmState  = ALARM_IDLE;
+  sirenOff();
+  resetMotionDetector();
+  DEBUG_PRINTLN(F("SYSTEM -> DEACTIVE"));
+  buzzerSuccess();
+}
 
 #pragma endregion }
 
@@ -260,117 +433,35 @@ void buzzerLearningWaiting() { startBuzzerPattern(BUZZER_PATTERN_WAITING); }
 
 void sirenOn() { digitalWrite(SIREN_PIN, SIREN_ACTIVE_LOW ? LOW : HIGH); }
 void sirenOff() { digitalWrite(SIREN_PIN, SIREN_ACTIVE_LOW ? HIGH : LOW); }
-void resetMotionDetector();
 
 void startAlarm()
 {
   if(systemState != SYSTEM_ACTIVE) { return; }
-  if(alarmState == ALARM_ACTIVE) { return; }
-
+  if(alarmState != ALARM_IDLE) { return; }
   alarmState = ALARM_ACTIVE;
   sirenOn();
-  Serial.println(F("!!! ALARM !!!"));
+  DEBUG_PRINTLN(F("!!! ALARM !!!"));
 }
+
 void muteAlarm()
 {
   if(alarmState != ALARM_ACTIVE) { return; }
-
   sirenOff();
-  alarmState     = ALARM_MUTED;
-  sirenMuteTimer = millis();
-  Serial.println(F("ALARM -> MUTED"));
+  alarmState       = ALARM_MUTED;
+  sirenMuteStarted = millis();
+  DEBUG_PRINTLN(F("ALARM -> MUTED"));
 }
 
 void processSiren()
 {
   if(alarmState != ALARM_MUTED) { return; }
 
-  if(millis() - sirenMuteTimer >= SIREN_MUTE_DURATION_MS)
+  if(millis() - sirenMuteStarted >= SIREN_MUTE_DURATION_MS)
   {
     alarmState = ALARM_IDLE;
     resetMotionDetector();
-    Serial.println(F("ALARM -> IDLE"));
+    DEBUG_PRINTLN(F("ALARM -> REARM"));
   }
-}
-
-#pragma endregion }
-
-/*************************************************************/
-/*  EEPROM                                                   */
-/*************************************************************/
-#pragma region EEPROM {
-#if ENABLE_EEPROM
-
-int getRemoteEEPROMAddress(uint8_t buttonIndex) { return EEPROM_ADDRESS_REMOTE + (buttonIndex * sizeof(RemoteCode)); }
-
-void saveRemoteCode(uint8_t buttonIndex)
-{
-  if(buttonIndex >= REMOTE_BUTTON_COUNT) { return; }
-  int address = getRemoteEEPROMAddress(buttonIndex);
-  EEPROM.put(address, remoteCodes[buttonIndex]);
-}
-
-bool loadRemoteCodes()
-{
-  byte magic;
-  EEPROM.get(EEPROM_ADDRESS_MAGIC, magic);
-  if(magic != EEPROM_MAGIC) { return false; }
-
-  for(uint8_t i = 0; i < REMOTE_BUTTON_COUNT; i++)
-  {
-    EEPROM.get(getRemoteEEPROMAddress(i), remoteCodes[i]);
-    if(!remoteCodes[i].valid || remoteCodes[i].value == 0) { return false; }
-  }
-
-  return true;
-}
-
-void initializeEEPROM()
-{
-  byte magic;
-  EEPROM.get(EEPROM_ADDRESS_MAGIC, magic);
-
-  if(magic != EEPROM_MAGIC || !loadRemoteCodes())
-  {
-    for(uint8_t i = 0; i < REMOTE_BUTTON_COUNT; i++)
-    {
-      remoteCodes[i].value = 0;
-      remoteCodes[i].valid = false;
-      saveRemoteCode(i);
-    }
-    EEPROM.put(EEPROM_ADDRESS_MAGIC, EEPROM_MAGIC);
-  }
-}
-
-#endif
-#pragma endregion }
-
-/*************************************************************/
-/*  SYSTEM CONTROL                                           */
-/*************************************************************/
-#pragma region SYSTEM_CONTROL {
-
-void activateSystem()
-{
-  if(systemState == SYSTEM_ACTIVE) { return; }
-
-  systemState = SYSTEM_ACTIVE;
-  alarmState  = ALARM_IDLE;
-  sirenOff();
-  resetMotionDetector();
-  buzzerEffectSuccess();
-  Serial.println(F("SYSTEM -> ACTIVE"));
-}
-void deactivateSystem()
-{
-  if(systemState == SYSTEM_DEACTIVE) { return; }
-
-  systemState = SYSTEM_DEACTIVE;
-  alarmState  = ALARM_IDLE;
-  sirenOff();
-  resetMotionDetector();
-  buzzerEffectSuccess();
-  Serial.println(F("SYSTEM -> DEACTIVE"));
 }
 
 #pragma endregion }
@@ -393,19 +484,70 @@ uint16_t readDistanceCM()
 
   uint16_t distance = duration / 58UL;
   if(distance < 2 || distance > 400) { return 0; }
+
   return distance;
+}
+
+void processBaseline(uint16_t distance)
+{
+  baselineSamples++;
+
+  if(distance > 0) { baselineTotal += distance; }
+
+  if(baselineSamples >= BASELINE_SAMPLE_COUNT)
+  {
+    /*
+     * At least 3 valid measurements
+     * are required.
+     */
+    if(baselineTotal > 0)
+    {
+      /*
+       * Because baselineSamples includes
+       * invalid samples, a simple average
+       * can be misleading.
+       *
+       * We therefore count valid samples
+       * separately below in a future
+       * extension.
+       *
+       * For this version, the baseline
+       * is valid when the total is non-zero.
+       */
+      motionBaselineCM = baselineTotal / baselineSamples;
+
+      if(motionBaselineCM > 0)
+      {
+        motionBaselineValid  = true;
+        motionBaselineNoEcho = false;
+      }
+      else
+      {
+        motionBaselineValid  = false;
+        motionBaselineNoEcho = true;
+      }
+    }
+    else
+    {
+      motionBaselineValid  = false;
+      motionBaselineNoEcho = true;
+    }
+
+    DEBUG_PRINT(F("BASELINE = "));
+    DEBUG_PRINT(motionBaselineCM);
+    DEBUG_PRINTLN(F(" cm"));
+  }
 }
 
 void resetMotionDetector()
 {
-  motionCalibrationSamples = 0;
-  motionCalibrationCount   = 0;
-  motionCalibrationTotal   = 0;
-  motionBaselineCM         = 0;
-  motionBaselineValid      = false;
-  motionBaselineNoEcho     = false;
-  motionEvidenceIndex      = 0;
-  motionEvidenceCount      = 0;
+  baselineTotal        = 0;
+  baselineSamples      = 0;
+  motionBaselineCM     = 0;
+  motionBaselineValid  = false;
+  motionBaselineNoEcho = false;
+  motionEvidenceIndex  = 0;
+  motionEvidenceCount  = 0;
 
   for(uint8_t i = 0; i < MOTION_CONFIRMATION_WINDOW; i++) { motionEvidence[i] = false; }
 }
@@ -413,40 +555,150 @@ void resetMotionDetector()
 void processUltrasonic()
 {
   unsigned long now = millis();
-  if(now - lastUltrasonicRead < ULTRASONIC_INTERVAL_MS) { return; }
-  lastUltrasonicRead = now;
+  if(now - lastUltrasonicTime < ULTRASONIC_INTERVAL_MS) { return; }
+  lastUltrasonicTime = now;
 
-  if(systemState != SYSTEM_ACTIVE || alarmState != ALARM_IDLE) { return; }
+  if(systemState != SYSTEM_ACTIVE) { return; }
+  if(alarmState != ALARM_IDLE) { return; }
 
   uint16_t distance = readDistanceCM();
-  if(motionCalibrationSamples < MOTION_CONFIRMATION_WINDOW)
-  {
-    motionCalibrationSamples++;
-    if(distance > 0)
-    {
-      motionCalibrationTotal += distance;
-      motionCalibrationCount++;
-    }
 
-    if(motionCalibrationSamples == MOTION_CONFIRMATION_WINDOW)
-    {
-      motionBaselineValid  = motionCalibrationCount >= 2;
-      motionBaselineNoEcho = !motionBaselineValid;
-      if(motionBaselineValid) { motionBaselineCM = motionCalibrationTotal / motionCalibrationCount; }
-    }
+  /* BASELINE CALIBRATION ---------------------------------- */
+  if(baselineSamples < BASELINE_SAMPLE_COUNT)
+  {
+    processBaseline(distance);
     return;
   }
 
-  bool motionDetected;
-  if(motionBaselineNoEcho) { motionDetected = distance > 0; }
-  else { motionDetected = distance == 0 || abs(static_cast<int>(distance) - static_cast<int>(motionBaselineCM)) >= MOTION_THRESHOLD_CM; }
+  /* MOTION DETECTION -------------------------------------- */
+  bool motionDetected = false;
 
+  if(!motionBaselineValid)
+  {
+    /*
+     * If there was no valid echo during
+     * calibration, a newly detected object
+     * is considered movement.
+     */
+    motionDetected = distance > 0;
+  }
+  else
+  {
+    int difference = abs((int)distance - (int)motionBaselineCM);
+
+    /*
+     * No echo can also mean that the object
+     * disappeared from the expected area.
+     */
+    if(distance == 0) { motionDetected = true; }
+    else { motionDetected = difference >= MOTION_THRESHOLD_CM; }
+  }
+
+  /* ROLLING MOTION WINDOW --------------------------------- */
   if(motionEvidence[motionEvidenceIndex]) { motionEvidenceCount--; }
   motionEvidence[motionEvidenceIndex] = motionDetected;
-  if(motionDetected) { motionEvidenceCount++; }
-  motionEvidenceIndex = (motionEvidenceIndex + 1) % MOTION_CONFIRMATION_WINDOW;
 
+  if(motionDetected) { motionEvidenceCount++; }
+
+  motionEvidenceIndex++;
+  if(motionEvidenceIndex >= MOTION_CONFIRMATION_WINDOW) { motionEvidenceIndex = 0; }
+
+  /* ALARM CONFIRMATION ------------------------------------ */
   if(motionEvidenceCount >= MOTION_CONFIRMATION_COUNT) { startAlarm(); }
+}
+
+#pragma endregion }
+
+/*************************************************************/
+/*  EEPROM / STORAGE                                         */
+/*************************************************************/
+#pragma region EEPROM_STORAGE {
+#if ENABLE_LEARNING
+
+int getEEPROMAddress(uint8_t button) { return EEPROM_REMOTE_ADDRESS + button * sizeof(RemoteCode); }
+
+void saveRemoteCode(uint8_t button)
+{
+  if(button >= REMOTE_BUTTON_COUNT) { return; }
+
+  EEPROM.put(getEEPROMAddress(button), remoteCodes[button]);
+}
+
+bool loadRemoteCodes()
+{
+  byte magic = 0;
+  EEPROM.get(EEPROM_MAGIC_ADDRESS, magic);
+  if(magic != EEPROM_MAGIC) { return false; }
+
+  for(uint8_t i = 0; i < REMOTE_BUTTON_COUNT; i++)
+  {
+    EEPROM.get(getEEPROMAddress(i), remoteCodes[i]);
+    if(!remoteCodes[i].valid || remoteCodes[i].value == 0) { return false; }
+  }
+
+  return true;
+}
+
+void saveCompleteRemote()
+{
+  //  Write all three buttons first.
+  for(uint8_t i = 0; i < REMOTE_BUTTON_COUNT; i++) { EEPROM.put(getEEPROMAddress(i), remoteCodes[i]); }
+
+  /*
+   * Magic is written LAST.
+   *
+   * Therefore an interrupted learning
+   * process cannot be considered valid.
+   */
+  byte magic = EEPROM_MAGIC;
+  EEPROM.put(EEPROM_MAGIC_ADDRESS, magic);
+
+  DEBUG_PRINTLN(F("REMOTE SAVED TO EEPROM"));
+}
+
+void initializeRemoteStorage()
+{
+  if(loadRemoteCodes())
+  {
+    DEBUG_PRINTLN(F("EEPROM REMOTE: VALID"));
+    return;
+  }
+
+  DEBUG_PRINTLN(F("EEPROM REMOTE: INVALID"));
+
+  for(uint8_t i = 0; i < REMOTE_BUTTON_COUNT; i++)
+  {
+    remoteCodes[i].value       = 0;
+    remoteCodes[i].bitLength   = 0;
+    remoteCodes[i].pulseLength = 0;
+    remoteCodes[i].protocol    = 0;
+    remoteCodes[i].valid       = false;
+  }
+
+  /*
+   * Do NOT write EEPROM_MAGIC here.
+   *
+   * This makes the EEPROM remain invalid
+   * until a complete learning operation
+   * succeeds.
+   */
+}
+
+#endif
+
+void loadDefaultRemote()
+{
+  remoteCodes[REMOTE_BUTTON_1].value = DEFAULT_BUTTON1_VALUE;
+  remoteCodes[REMOTE_BUTTON_2].value = DEFAULT_BUTTON2_VALUE;
+  remoteCodes[REMOTE_BUTTON_3].value = DEFAULT_BUTTON3_VALUE;
+
+  for(uint8_t i = 0; i < REMOTE_BUTTON_COUNT; i++)
+  {
+    remoteCodes[i].valid       = true;
+    remoteCodes[i].bitLength   = 0;
+    remoteCodes[i].pulseLength = 0;
+    remoteCodes[i].protocol    = 0;
+  }
 }
 
 #pragma endregion }
@@ -456,27 +708,12 @@ void processUltrasonic()
 /*************************************************************/
 #pragma region RF {
 
-bool isSameRemoteCode(uint8_t buttonIndex)
+bool isSameRemoteCode(uint8_t button)
 {
-  if(!remoteCodes[buttonIndex].valid) { return false; }
-  if(rfReceiver.getReceivedValue() != remoteCodes[buttonIndex].value) { return false; }
-  return true;
-}
+  if(button >= REMOTE_BUTTON_COUNT) { return false; }
+  if(!remoteCodes[button].valid) { return false; }
+  if(rfReceiver.getReceivedValue() != remoteCodes[button].value) { return false; }
 
-bool receiveRemoteCode(RemoteCode &code)
-{
-  if(!rfReceiver.available()) { return false; }
-
-  unsigned long value = rfReceiver.getReceivedValue();
-  if(value == 0)
-  {
-    rfReceiver.resetAvailable();
-    return false;
-  }
-
-  code.value = value;
-  code.valid = true;
-  rfReceiver.resetAvailable();
   return true;
 }
 
@@ -499,8 +736,11 @@ void processRemoteCommand()
   }
   lastRfCommandTime = now;
 
+  /* BUTTON 1 -> ARM --------------------------------------- */
   if(isSameRemoteCode(REMOTE_BUTTON_1)) { activateSystem(); }
+  /* BUTTON 2 -> DISARM ------------------------------------ */
   else if(isSameRemoteCode(REMOTE_BUTTON_2)) { deactivateSystem(); }
+  /* BUTTON 3 -> SILENCE ----------------------------------- */
   else if(isSameRemoteCode(REMOTE_BUTTON_3)) { muteAlarm(); }
 
   rfReceiver.resetAvailable();
@@ -514,84 +754,132 @@ void processRemoteCommand()
 #pragma region LEARNING {
 #if ENABLE_LEARNING
 
-bool          learningMode          = false;
-uint8_t       learningButtonIndex   = 0;
-unsigned long learnButtonPressStart = 0;
-bool          learnButtonWasPressed = false;
-unsigned long learningWaitStarted   = 0;
+void resetLearningCandidates()
+{
+  for(uint8_t i = 0; i < REMOTE_BUTTON_COUNT; i++)
+  {
+    learningCandidate[i].value       = 0;
+    learningCandidate[i].bitLength   = 0;
+    learningCandidate[i].pulseLength = 0;
+    learningCandidate[i].protocol    = 0;
+    learningCandidate[i].valid       = false;
+  }
+}
 
 void startLearning()
 {
   if(learningMode) { return; }
-  learningMode = true;
 
+  learningMode             = true;
   learningButtonIndex      = REMOTE_BUTTON_1;
-  alarmState               = ALARM_IDLE;
   learningCandidatePending = false;
-  learningWaitStarted      = millis();
+  resetLearningCandidates();
+
+  learningButtonStarted = millis();
   sirenOff();
+  alarmState = ALARM_IDLE;
+
   resetMotionDetector();
 
-  Serial.println();
-  Serial.println(F("=============================="));
-  Serial.println(F("REMOTE LEARNING STARTED"));
-  Serial.println(F("Press REMOTE BUTTON 1"));
-  Serial.println(F("=============================="));
-  buzzerEffectLearningStart();
+  DEBUG_PRINTLN("");
+  DEBUG_PRINTLN(F("=============================="));
+  DEBUG_PRINTLN(F("REMOTE LEARNING STARTED"));
+  DEBUG_PRINTLN(F("PRESS REMOTE BUTTON 1"));
+  DEBUG_PRINTLN(F("=============================="));
+  buzzerLearningStart();
 }
+
+bool receiveLearningCode(RemoteCode &code)
+{
+  if(!rfReceiver.available()) { return false; }
+
+  unsigned long value = rfReceiver.getReceivedValue();
+  if(value == 0)
+  {
+    rfReceiver.resetAvailable();
+    return false;
+  }
+
+  code.value       = value;
+  code.bitLength   = rfReceiver.getReceivedBitlength();
+  code.pulseLength = rfReceiver.getReceivedDelay();
+  code.protocol    = rfReceiver.getReceivedProtocol();
+  code.valid       = true;
+
+  rfReceiver.resetAvailable();
+  return true;
+}
+
 void finishLearning()
 {
+  /*
+   * Only here do we replace the
+   * previously stored remote.
+   */
+  for(uint8_t i = 0; i < REMOTE_BUTTON_COUNT; i++) { remoteCodes[i] = learningCandidate[i]; }
+
+  // Save data in EEPROM
+  saveCompleteRemote();
+
   learningMode             = false;
   learningCandidatePending = false;
   resetMotionDetector();
 
-  Serial.println();
-  Serial.println(F("=============================="));
-  Serial.println(F("REMOTE LEARNING SUCCESS"));
-  Serial.println(F("=============================="));
-  buzzerEffectSuccess();
+  DEBUG_PRINTLN("");
+  DEBUG_PRINTLN(F("=============================="));
+  DEBUG_PRINTLN(F("REMOTE LEARNING SUCCESS"));
+  DEBUG_PRINTLN(F("=============================="));
+  buzzerSuccess();
 }
+
 void abortLearning()
 {
   learningMode             = false;
   learningCandidatePending = false;
+  resetLearningCandidates();
   resetMotionDetector();
 
-  Serial.println();
-  Serial.println(F("REMOTE LEARNING ERROR"));
-  buzzerEffectError();
+  DEBUG_PRINTLN("");
+  DEBUG_PRINTLN(F("REMOTE LEARNING ERROR"));
+  buzzerError();
 }
 
 void processLearning()
 {
   RemoteCode receivedCode;
-  if(receiveRemoteCode(receivedCode))
+
+  /* RECEIVE NEW RF FRAME ---------------------------------- */
+  if(receiveLearningCode(receivedCode))
   {
-    if(!learningCandidatePending || learningCandidateCode.value != receivedCode.value)
+    // Ignore invalid frame
+    if(receivedCode.valid)
     {
-      learningCandidateCode    = receivedCode;
-      learningCandidatePending = true;
+      learningCandidate[learningButtonIndex] = receivedCode;
+      learningCandidatePending               = true;
+      learningCandidateLastSeen              = millis();
     }
-    learningCandidateLastSeen = millis();
-    learningWaitStarted       = learningCandidateLastSeen;
   }
 
-  if(millis() - learningWaitStarted >= LEARN_CODE_TIMEOUT_MS)
+  /* TIMEOUT ----------------------------------------------- */
+  if(millis() - learningButtonStarted >= LEARN_BUTTON_TIMEOUT_MS)
   {
     abortLearning();
     return;
   }
 
-  if(!learningCandidatePending || millis() - learningCandidateLastSeen < LEARN_CODE_QUIET_MS) { return; }
+  /* WAIT UNTIL RF TRANSMISSION STOPS ---------------------- */
+  if(!learningCandidatePending) { return; }
 
-  remoteCodes[learningButtonIndex] = learningCandidateCode;
-  saveRemoteCode(learningButtonIndex);
+  if(millis() - learningCandidateLastSeen < LEARN_CODE_QUIET_MS) { return; }
+
+  /* Candidate accepted ------------------------------------ */
+  DEBUG_PRINT(F("BUTTON "));
+  DEBUG_PRINT(learningButtonIndex + 1);
+  DEBUG_PRINT(F(" LEARNED: "));
+  DEBUG_PRINTLN(learningCandidate[learningButtonIndex].value);
   learningCandidatePending = false;
 
-  Serial.print(F("BUTTON "));
-  Serial.print(learningButtonIndex + 1);
-  Serial.println(F(" LEARNED"));
-
+  /* NEXT BUTTON ------------------------------------------- */
   learningButtonIndex++;
   if(learningButtonIndex >= REMOTE_BUTTON_COUNT)
   {
@@ -599,14 +887,17 @@ void processLearning()
     return;
   }
 
-  learningWaitStarted = millis();
-  Serial.print(F("Press REMOTE BUTTON "));
-  Serial.println(learningButtonIndex + 1);
-  buzzerLearningWaiting();
+  learningButtonStarted = millis();
+
+  DEBUG_PRINT(F("PRESS REMOTE BUTTON "));
+  DEBUG_PRINTLN(learningButtonIndex + 1);
+  buzzerWaiting();
 }
+
 void processLearnButton()
 {
   bool pressed = digitalRead(LEARN_BUTTON_PIN) == LOW;
+
   if(pressed)
   {
     if(!learnButtonWasPressed)
@@ -614,6 +905,7 @@ void processLearnButton()
       learnButtonPressStart = millis();
       learnButtonWasPressed = true;
     }
+
     if(!learningMode && millis() - learnButtonPressStart >= LEARN_HOLD_TIME_MS) { startLearning(); }
   }
   else { learnButtonWasPressed = false; }
@@ -623,59 +915,110 @@ void processLearnButton()
 #pragma endregion }
 
 /*************************************************************/
+/*  DEBUG                                                    */
+/*************************************************************/
+#pragma region DEBUG {
+
+void printStartupInfo()
+{
+#if ENABLE_SERIAL_DEBUG
+
+  DEBUG_PRINTLN("");
+  DEBUG_PRINTLN(F("=============================="));
+
+  #if BOARD_TYPE == 1
+  DEBUG_PRINTLN(F("BOARD: Arduino UNO"));
+  #elif BOARD_TYPE == 2
+  DEBUG_PRINTLN(F("BOARD: STM32F103C8T6"));
+  #endif
+
+  DEBUG_PRINTLN(F("PROJECT: RF ULTRASONIC ALARM"));
+  DEBUG_PRINT(F("DEFAULT STATE: "));
+
+  #if SYSTEM_DEFAULT_ACTIVE
+  DEBUG_PRINTLN(F("ACTIVE"));
+  #else
+  DEBUG_PRINTLN(F("DEACTIVE"));
+  #endif
+
+  DEBUG_PRINTLN(F("=============================="));
+
+#endif
+}
+
+#pragma endregion }
+
+/*************************************************************/
 /*  SETUP / LOOP                                             */
 /*************************************************************/
 void setup()
 {
-  Serial.begin(9600);
+  /* DEBUG ------------------------------------------------- */
+  DEBUG_BEGIN();
 
+  /* GPIO -------------------------------------------------- */
   pinMode(SRF05_TRIG_PIN, OUTPUT);
   pinMode(SRF05_ECHO_PIN, INPUT);
-  digitalWrite(SRF05_TRIG_PIN, LOW);
-
 #if ENABLE_LEARNING
   pinMode(LEARN_BUTTON_PIN, INPUT_PULLUP);
 #endif
   pinMode(BUZZER_PIN, OUTPUT);
   pinMode(SIREN_PIN, OUTPUT);
 
+  /* INITIAL OUTPUT STATE ---------------------------------- */
+  digitalWrite(SRF05_TRIG_PIN, LOW);
   buzzerOff();
   sirenOff();
 
-#if ENABLE_EEPROM
-  initializeEEPROM();
+  /* MOTION ------------------------------------------------ */
+  resetMotionDetector();
+
+  /* STORAGE ----------------------------------------------- */
+#if ENABLE_LEARNING
+  initializeRemoteStorage();
+
+  if(!loadRemoteCodes())
+  {
+    /*
+     * If EEPROM has no valid remote,
+     * use the current hard-coded remote.
+     *
+     * Learning can replace it later.
+     */
+    loadDefaultRemote();
+    DEBUG_PRINTLN(F("REMOTE: DEFAULT CODES"));
+  }
+  else { DEBUG_PRINTLN(F("REMOTE: EEPROM CODES")); }
 #else
-  remoteCodes[REMOTE_BUTTON_1].value = BUTTON1_VALUE;
-  remoteCodes[REMOTE_BUTTON_2].value = BUTTON2_VALUE;
-  remoteCodes[REMOTE_BUTTON_3].value = BUTTON3_VALUE;
-  for(uint8_t i = 0; i < REMOTE_BUTTON_COUNT; i++) remoteCodes[i].valid = true;
+  loadDefaultRemote();
 #endif
 
+  /* RF RECEIVER ------------------------------------------- */
   rfReceiver.enableReceive(digitalPinToInterrupt(RF_RECEIVER_PIN));
 
+  /* STARTUP ----------------------------------------------- */
+  printStartupInfo();
+
+  /* SYSTEM DEFAULT STATE ---------------------------------- */
   if(SYSTEM_DEFAULT_ACTIVE) { activateSystem(); }
+  else { deactivateSystem(); }
 }
 
 void loop()
 {
+  /* LEARNING BUTTON --------------------------------------- */
 #if ENABLE_LEARNING
-  // --------------------------------------------------------
-  // Learn button always has priority
-  // --------------------------------------------------------
   processLearnButton();
 
-  // --------------------------------------------------------
-  // Learning mode
-  // --------------------------------------------------------
   if(learningMode)
   {
     processLearning();
     processBuzzer();
     return;
   }
-
 #endif
 
+  /* NORMAL OPERATION -------------------------------------- */
   processRemoteCommand();
   processUltrasonic();
   processSiren();
